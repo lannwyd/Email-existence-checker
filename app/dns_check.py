@@ -42,6 +42,9 @@ class DNSCache:
             return
         expires_at = time.monotonic() + self.ttl
         async with self._lock:
+            if len(self._store) >= 10_000:
+                oldest_domain = min(self._store, key=lambda key: self._store[key][0])
+                del self._store[oldest_domain]
             self._store[domain] = (expires_at, list(records))
 
     async def clear(self) -> None:

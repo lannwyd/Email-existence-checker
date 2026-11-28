@@ -56,7 +56,7 @@ logger = logging.getLogger("email_verifier.api")
 
 
 class APIKeyRateLimiter:
-    """Sliding-window rate limiter per API key (or client IP when unauthenticated)."""
+    """Sliding-window in-process rate limiter keyed by API-key hash."""
 
     def __init__(self) -> None:
         self._windows: Dict[str, deque] = {}
@@ -139,7 +139,7 @@ class VerifyBatchResponse(BaseModel):
 
 
 app = FastAPI(
-    title="Email Existence Checker Microservice",
+    title="Email Domain Readiness Checker",
     description="Checks email syntax and domain mail routing. This service does not probe individual mailboxes.",
     version="1.0.0",
 )

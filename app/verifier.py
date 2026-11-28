@@ -2,8 +2,8 @@ import asyncio
 import hashlib
 import hmac
 import json
-import secrets
 import logging
+import secrets
 import re
 import time
 from functools import lru_cache
@@ -32,8 +32,6 @@ _DOMAIN_LABEL_RE = re.compile(
 class ChecksDetail(BaseModel):
     syntax: bool = False
     mx: bool = False
-    smtp: Optional[bool] = None
-    catch_all: Optional[bool] = None
     disposable: bool = False
     role: bool = False
 
@@ -45,19 +43,6 @@ class VerificationResponse(BaseModel):
     checks: ChecksDetail
     mx_host: Optional[str] = None
     duration_ms: int = Field(ge=0)
-
-
-def mask_email(email: str) -> str:
-    """Mask an email address for privacy-safe structured logging."""
-    if "@" not in email:
-        digest = hashlib.sha256(email.encode("utf-8", errors="ignore")).hexdigest()[:8]
-        return f"invalid#{digest}"
-    local, domain = email.rsplit("@", 1)
-    if len(local) <= 2:
-        masked_local = "*" * len(local)
-    else:
-        masked_local = f"{local[0]}***{local[-1]}"
-    return f"{masked_local}@{domain.lower()}"
 
 
 @lru_cache(maxsize=1)
@@ -229,6 +214,9 @@ class ResultCache:
 
         expires_at = time.monotonic() + self.ttl
         async with self._lock:
+            if len(self._memory) >= 10_000:
+                oldest_key = min(self._memory, key=lambda key: self._memory[key][0])
+                del self._memory[oldest_key]
             self._memory[email_key] = (expires_at, dict(payload))
 
     async def clear(self) -> None:
@@ -244,15 +232,6 @@ async def verify_email(raw_email: str, use_cache: bool = True) -> VerificationRe
 
     DNS cannot establish whether a particular mailbox exists. No SMTP probes
     or mail delivery are performed.
-    """
-    """
-    Execute the 6-stage email existence verification pipeline:
-    1. Syntax validation & normalization (IDNA + lowercase domain)
-    2. Disposable domain check
-    3. Role account check
-    4. DNS MX lookup (with A/AAAA fallback)
-    5. SMTP mailbox probe (EHLO -> STARTTLS -> MAIL FROM -> RCPT TO -> QUIT)
-    6. Catch-all probe
     """
     start_time = time.perf_counter()
     checks = ChecksDetail()
@@ -337,7 +316,7 @@ async def verify_email(raw_email: str, use_cache: bool = True) -> VerificationRe
         result=final_result,
         reason=final_reason,
         checks=checks,
-        mx_host=mx_used,
+        mx_host=primary_mx,
         duration_ms=duration_ms,
     )
 
