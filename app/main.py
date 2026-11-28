@@ -139,9 +139,9 @@ class VerifyBatchResponse(BaseModel):
 
 
 app = FastAPI(
-    title="Email Domain Readiness Checker",
-    description="Checks email syntax and domain mail routing. This service does not probe individual mailboxes.",
-    version="1.0.0",
+    title="Email Existence Checker",
+    description="Verifies email syntax, domain mail routing, and mailbox existence via SMTP.",
+    version="2.0.0",
 )
 
 

@@ -73,7 +73,7 @@ async def test_dns_lookup_distinguishes_null_mx_from_transient_failure(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_verification_uses_domain_routing_not_smtp(monkeypatch):
+async def test_verification_uses_domain_routing_when_smtp_disabled(monkeypatch):
     from app import verifier
     from app.dns_check import MXRecord
 
@@ -82,17 +82,108 @@ async def test_verification_uses_domain_routing_not_smtp(monkeypatch):
         return [MXRecord(priority=10, exchange="mx.example.com")]
 
     monkeypatch.setattr(verifier, "lookup_mx_or_fallback", fake_lookup)
+    monkeypatch.setattr(verifier.settings, "SMTP_ENABLED", False)
     await verifier.result_cache.clear()
     result = await verifier.verify_email("person@example.com", use_cache=False)
 
-    assert result.result == "valid"
+    assert result.result == "deliverable"
     assert result.reason == "domain_accepts_mail"
     assert result.checks.syntax is True
     assert result.checks.mx is True
     assert result.checks.disposable is False
     assert result.checks.role is False
+    assert result.checks.smtp is False
     assert result.mx_host == "mx.example.com"
-    assert "smtp" not in type(result.checks).model_fields
+
+
+@pytest.mark.asyncio
+async def test_verification_smtp_deliverable(monkeypatch):
+    from app import verifier
+    from app.dns_check import MXRecord
+    from app.smtp_check import SmtpResult
+
+    async def fake_lookup(domain, use_cache=True):
+        return [MXRecord(priority=10, exchange="mx.example.com")]
+
+    async def fake_verify_smtp(email, mx_hosts, domain):
+        return SmtpResult(verdict="deliverable", smtp_code=250, smtp_message="250 OK")
+
+    monkeypatch.setattr(verifier, "lookup_mx_or_fallback", fake_lookup)
+    monkeypatch.setattr(verifier.settings, "SMTP_ENABLED", True)
+    import app.smtp_check
+    monkeypatch.setattr(app.smtp_check, "verify_smtp", fake_verify_smtp)
+
+    await verifier.result_cache.clear()
+    result = await verifier.verify_email("person@example.com", use_cache=False)
+
+    assert result.result == "deliverable"
+    assert result.reason == "mailbox_exists"
+    assert result.checks.syntax is True
+    assert result.checks.mx is True
+    assert result.checks.smtp is True
+    assert result.smtp_code == 250
+
+
+@pytest.mark.asyncio
+async def test_verification_smtp_undeliverable_mailbox_not_found(monkeypatch):
+    from app import verifier
+    from app.dns_check import MXRecord
+    from app.smtp_check import SmtpResult
+
+    async def fake_lookup(domain, use_cache=True):
+        return [MXRecord(priority=10, exchange="mx.example.com")]
+
+    async def fake_verify_smtp(email, mx_hosts, domain):
+        return SmtpResult(
+            verdict="undeliverable",
+            smtp_code=550,
+            smtp_message="550 5.1.1 User unknown",
+        )
+
+    monkeypatch.setattr(verifier, "lookup_mx_or_fallback", fake_lookup)
+    monkeypatch.setattr(verifier.settings, "SMTP_ENABLED", True)
+    import app.smtp_check
+    monkeypatch.setattr(app.smtp_check, "verify_smtp", fake_verify_smtp)
+
+    await verifier.result_cache.clear()
+    result = await verifier.verify_email("jhon.doe@example.com", use_cache=False)
+
+    assert result.result == "undeliverable"
+    assert result.reason == "mailbox_not_found"
+    assert result.checks.syntax is True
+    assert result.checks.mx is True
+    assert result.checks.smtp is True
+    assert result.smtp_code == 550
+
+
+@pytest.mark.asyncio
+async def test_verification_smtp_catch_all(monkeypatch):
+    from app import verifier
+    from app.dns_check import MXRecord
+    from app.smtp_check import SmtpResult
+
+    async def fake_lookup(domain, use_cache=True):
+        return [MXRecord(priority=10, exchange="mx.example.com")]
+
+    async def fake_verify_smtp(email, mx_hosts, domain):
+        return SmtpResult(
+            verdict="catch_all",
+            smtp_code=250,
+            smtp_message="catch_all_detected",
+            is_catch_all=True,
+        )
+
+    monkeypatch.setattr(verifier, "lookup_mx_or_fallback", fake_lookup)
+    monkeypatch.setattr(verifier.settings, "SMTP_ENABLED", True)
+    import app.smtp_check
+    monkeypatch.setattr(app.smtp_check, "verify_smtp", fake_verify_smtp)
+
+    await verifier.result_cache.clear()
+    result = await verifier.verify_email("someone@example.com", use_cache=False)
+
+    assert result.result == "catch_all"
+    assert result.reason == "catch_all_domain"
+    assert result.checks.catch_all is True
 
 
 @pytest.mark.asyncio
@@ -117,6 +208,7 @@ async def test_result_cache_does_not_store_plaintext_address(monkeypatch):
         return [MXRecord(priority=10, exchange="mx.example.com")]
 
     monkeypatch.setattr(verifier, "lookup_mx_or_fallback", fake_lookup)
+    monkeypatch.setattr(verifier.settings, "SMTP_ENABLED", False)
     await verifier.result_cache.clear()
     await verifier.verify_email("private.person@example.com")
 

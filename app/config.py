@@ -16,6 +16,14 @@ class Settings(BaseSettings):
     DNS_TIMEOUT: float = 5.0
     DNS_NAMESERVERS: Optional[List[str]] = None
 
+    # SMTP Verification
+    SMTP_ENABLED: bool = True
+    SMTP_TIMEOUT: float = 10.0
+    SMTP_SENDER_ADDRESS: str = ""  # empty string = RFC 5321 null reverse-path (<>)
+    SMTP_EHLO_DOMAIN: str = "localhost"
+    SMTP_MAX_CONCURRENT_PER_DOMAIN: int = 2
+    SMTP_MIN_INTERVAL_SECONDS: float = 1.0
+
     # Security & Auth
     # Comma-separated list of allowed API keys. The API fails closed if empty.
     API_KEYS: str = ""

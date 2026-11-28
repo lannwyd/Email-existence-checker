@@ -18,7 +18,9 @@ from app.dns_check import lookup_mx_or_fallback
 logger = logging.getLogger("email_verifier")
 _CACHE_HMAC_KEY = (settings.CACHE_KEY_SECRET or secrets.token_hex(32)).encode("utf-8")
 
-ResultCategory = Literal["valid", "invalid", "risky", "unknown"]
+ResultCategory = Literal[
+    "deliverable", "undeliverable", "valid", "invalid", "risky", "catch_all", "unknown"
+]
 
 # Local-part RFC 5321/5322 unquoted atom characters
 _LOCAL_PART_RE = re.compile(
@@ -34,6 +36,8 @@ class ChecksDetail(BaseModel):
     mx: bool = False
     disposable: bool = False
     role: bool = False
+    smtp: bool = False
+    catch_all: bool = False
 
 
 class VerificationResponse(BaseModel):
@@ -42,6 +46,7 @@ class VerificationResponse(BaseModel):
     reason: str
     checks: ChecksDetail
     mx_host: Optional[str] = None
+    smtp_code: Optional[int] = None
     duration_ms: int = Field(ge=0)
 
 
@@ -297,18 +302,48 @@ async def verify_email(raw_email: str, use_cache: bool = True) -> VerificationRe
 
     checks.mx = True
     primary_mx = mx_records[0].exchange
+    smtp_code: Optional[int] = None
 
-    if checks.disposable:
-        final_result: ResultCategory = "risky"
-        final_reason = "disposable_domain"
-    elif checks.role:
-        final_result = "risky"
-        final_reason = "role_account"
+    # Step 5: SMTP mailbox verification (if enabled)
+    if settings.SMTP_ENABLED:
+        from app.smtp_check import verify_smtp
+
+        mx_host_list = [rec.exchange for rec in mx_records]
+        smtp_result = await verify_smtp(normalized_email, mx_host_list, domain)
+
+        checks.smtp = smtp_result.verdict in ("deliverable", "undeliverable")
+        checks.catch_all = smtp_result.is_catch_all
+        smtp_code = smtp_result.smtp_code
+
+        if smtp_result.verdict == "undeliverable":
+            final_result = "undeliverable"
+            final_reason = "mailbox_not_found"
+        elif smtp_result.verdict == "catch_all":
+            final_result = "catch_all"
+            final_reason = "catch_all_domain"
+        elif smtp_result.verdict == "deliverable":
+            if checks.disposable:
+                final_result = "risky"
+                final_reason = "disposable_domain"
+            elif checks.role:
+                final_result = "risky"
+                final_reason = "role_account"
+            else:
+                final_result = "deliverable"
+                final_reason = "mailbox_exists"
+        else:
+            final_result = "unknown"
+            final_reason = "smtp_verification_inconclusive"
     else:
-        # "valid" describes syntax and domain mail routing only, not a
-        # confirmed mailbox or a guarantee that delivery will succeed.
-        final_result = "valid"
-        final_reason = "domain_accepts_mail"
+        if checks.disposable:
+            final_result = "risky"
+            final_reason = "disposable_domain"
+        elif checks.role:
+            final_result = "risky"
+            final_reason = "role_account"
+        else:
+            final_result = "deliverable"
+            final_reason = "domain_accepts_mail"
 
     duration_ms = int((time.perf_counter() - start_time) * 1000)
     response = VerificationResponse(
@@ -317,11 +352,19 @@ async def verify_email(raw_email: str, use_cache: bool = True) -> VerificationRe
         reason=final_reason,
         checks=checks,
         mx_host=primary_mx,
+        smtp_code=smtp_code,
         duration_ms=duration_ms,
     )
 
-    # Only cache deterministic outcomes (valid, invalid, risky)
-    if use_cache and final_result in ("valid", "invalid", "risky"):
+    # Only cache deterministic outcomes (deliverable, undeliverable, valid, invalid, risky, catch_all)
+    if use_cache and final_result in (
+        "deliverable",
+        "undeliverable",
+        "valid",
+        "invalid",
+        "risky",
+        "catch_all",
+    ):
         await result_cache.set(cache_key, response.model_dump())
 
     logger.info(
